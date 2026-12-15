@@ -66,7 +66,8 @@
     // —— 存档比对 ——
     if (cmp) {
       const same = cmp.alignScore > 0.82 && cmp.median > 0.6;
-      const where = cmp.crop.full ? '' : '（买家图为存档图的局部裁剪）';
+      const notes = [cmp.crop.full ? '' : '买家图为存档图的局部裁剪', cmp.crop.flip ? '买家图经过水平镜像' : '', cmp.trimmed ? '已自动去除截图边框' : ''].filter(Boolean);
+      const where = notes.length ? `（${notes.join('，')}）` : '';
       if (same && cmp.changedBlocks > 0 && cmp.changedRatio < 0.4) {
         f.push({
           mod: '存档比对', level: 'high', w: 0.88,
