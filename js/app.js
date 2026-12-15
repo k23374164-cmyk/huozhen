@@ -56,6 +56,20 @@
     return u8.buffer;
   }
   const level = (c) => (c.result ? c.result.score.level : 'none');
+  function stamp(d = new Date()) {
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`;
+  }
+  function download(name, text) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    a.download = name;
+    document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  // 只接受图片的 data URL，防止导入的文件把其他内容塞进 <img src>
+  const isImg = (v) => typeof v === 'string' && /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(v);
+  const hostOf = (u) => { try { return new URL(u).host; } catch (e) { return ''; } };
 
   // —— 研判流程 ——
   async function analyze(c) {
@@ -104,10 +118,21 @@
     const archiveImage = arch ? await F.thumb(arch.src) : null;
     const base = c.result.findings.filter((f) => f.mod !== 'AI 研判');
     const out = await L.review({ buyerImages, archiveImage, findings: base, order, aftersale: c });
+    out.at = nowInput().replace('T', ' ');
+    out.host = hostOf(L.load().base);
+    applyAI(c, out);
+    await persist();
+  }
+
+  // 把大模型结果并入研判：实时研判和实测记录共用同一套规则
+  function applyAI(c, out) {
+    const order = state.orders[c.orderId];
+    const base = c.result.findings.filter((f) => f.mod !== 'AI 研判');
     const risk = Math.max(0, Math.min(1, Number(out.risk) || 0));
     const fAI = {
       mod: 'AI 研判', level: risk >= 0.7 ? 'high' : risk >= 0.4 ? 'mid' : 'ok', w: risk >= 0.4 ? risk * 0.6 : 0,
-      title: out.verdict || '大模型已完成研判', detail: `模型 ${out.model} 判断图片为伪造或篡改的可能性约 ${pct(risk)}。`
+      title: out.verdict || '大模型已完成研判',
+      detail: `模型 ${out.model} 判断图片为伪造或篡改的可能性约 ${pct(risk)}${out.recorded ? `（${out.at} 实测记录）` : ''}。`
     };
     c.result.findings = [fAI].concat(base);
     c.result.score = R.score(c.result.findings);
@@ -116,7 +141,19 @@
     c.result.appeal = R.appealTemplate(c, order, c.result.score, c.result.findings, order.archive)
       .replace('三、核查发现\n', '三、核查发现\n综合研判：' + (out.appeal || out.verdict || '') + '\n');
     c.status = c.result.score.action;
-    await persist();
+  }
+
+  // 导出研判记录：只含模型输出，不含 API Key
+  async function exportAI(c) {
+    const ai = c.result.ai;
+    const rec = {
+      type: 'huozhen-ai-record', version: 1, caseId: c.id,
+      imageSha256: await M.sha256(toBuffer(c.images[0].src)),
+      at: ai.at || c.result.at.replace('T', ' '), model: ai.model, host: ai.host || '',
+      verdict: ai.verdict, risk: ai.risk, points: ai.points, reply: ai.reply, appeal: ai.appeal, usage: ai.usage || null
+    };
+    download(`huozhen-ai-record_${c.id}_${stamp()}.json`, JSON.stringify(rec, null, 2));
+    toast('已导出研判记录（不含 API Key）');
   }
 
   // —— 渲染：工作台 ——
@@ -200,9 +237,12 @@
       <div>
         <div class="copyrow" style="margin-top:0"><h3>证据与发现</h3>
           <button class="btn" id="btn-ai" ${L.ready() ? '' : 'disabled title="请先在大模型设置中接入"'}>${ai ? '重新 AI 研判' : 'AI 研判'}</button></div>
-        ${ai ? `<div class="ai"><b>大模型研判：${esc(ai.verdict)}</b>
+        ${ai ? `<div class="ai"><b>大模型研判${ai.recorded ? '（实测记录）' : ''}：${esc(ai.verdict)}</b>
           ${Array.isArray(ai.points) && ai.points.length ? `<ol>${ai.points.map((p) => `<li><b>${esc(p.where)}</b>：${esc(p.what)}</li>`).join('')}</ol>` : ''}
-          <div class="note">模型：${esc(ai.model)}</div></div>`
+          <div class="copyrow" style="margin:8px 0 0"><div class="note">${ai.recorded
+            ? `这是 ${esc(ai.at)} 使用 ${esc(ai.model)} 对本案例真实运行的输出，原样展示。接入大模型后，点击"重新 AI 研判"可实时运行。`
+            : `模型：${esc(ai.model)}${ai.at ? ' · ' + esc(ai.at) : ''}`}</div>
+          ${ai.recorded ? '' : '<button class="btn" id="btn-ai-export">导出研判记录</button>'}</div></div>`
           : `<p class="note">${L.ready() ? '点击"AI 研判"，让多模态大模型查看图片细节并复核下列发现。' : '接入多模态大模型后，可让 AI 查看图片细节并综合研判。'}</p>`}
         ${findingsHtml(r.findings)}
         <div class="copyrow"><h3>客服回复${ai ? '（AI 撰写）' : '（模板）'}</h3><button class="btn" data-copy="reply">复制</button></div>
@@ -236,7 +276,7 @@
       ${o.archive[0] ? `<img src="${o.archive[0].src}" alt="${esc(o.product)}">` : ''}
       <div><b>${esc(o.product)}</b><div class="muted">${esc(o.id)} · ¥${esc(o.amount)} · ${esc(o.buyer)}</div>
       <div class="muted">发货 ${esc(o.shippedAt.replace('T', ' '))}</div>
-      ${o.archive.map((a) => `<div class="note" style="margin-top:8px">${esc(a.name)} · 存证于 ${esc(a.savedAt)}<br>SHA-256 <code>${esc(a.sha256)}</code></div>`).join('')}
+      ${o.archive.map((a) => `<div class="note" style="margin-top:8px">${esc(a.name)} · 存证于 ${esc(a.savedAt)}<br>SHA-256 <code>${esc(a.sha256)}</code>${a.verified === false ? '<br><b class="warn">指纹核验不一致：这张照片在导出后被改动过</b>' : ''}</div>`).join('')}
       </div></div>`).join('') : '<div class="empty">还没有存证记录。</div>';
   }
 
@@ -318,6 +358,13 @@
     selected = 'SH-1202';
     renderAll();
     for (const c of cases) await process(c, false);
+    // 若有对演示案例真实运行过的大模型记录，原样附上（仅当图片指纹一致时）
+    for (const rec of window.HZ_AI_RECORDS || []) {
+      const c = cases.find((x) => x.id === rec.caseId);
+      if (!c || !c.result || (await M.sha256(toBuffer(c.images[0].src))) !== rec.imageSha256) continue;
+      applyAI(c, Object.assign({}, rec, { recorded: true }));
+    }
+    await persist(); renderAll();
     toast('已载入 3 个演示案例（图片与订单均为合成数据）');
   }
 
@@ -351,6 +398,7 @@
     }
     if (e.target.id === 'btn-run') { await process(c, true); return; }
     if (e.target.id === 'btn-report') { report(c); return; }
+    if (e.target.id === 'btn-ai-export') { await exportAI(c); return; }
     if (e.target.id === 'btn-ai') {
       e.target.disabled = true; e.target.textContent = 'AI 研判中…';
       try { await runAI(c); toast('AI 研判完成'); } catch (err) { toast(err.message); }
@@ -416,6 +464,67 @@
     e.target.reset(); $('#o-shipped').value = nowInput();
     btn.disabled = false; btn.textContent = '计算指纹并存证';
     renderArchive(); toast('已存证 ' + archive.length + ' 张照片');
+  });
+
+  // 数据备份
+  function exportBackup() {
+    const cases = state.cases.map((c) => { const x = Object.assign({}, c); delete x.busy; return x; });
+    const data = { type: 'huozhen-backup', version: 1, exportedAt: nowInput().replace('T', ' '), state: { orders: state.orders, buyers: state.buyers, cases } };
+    download(`huozhen-backup_${stamp()}.json`, JSON.stringify(data));
+    const n = Object.values(state.orders).reduce((k, o) => k + o.archive.length, 0);
+    toast(`已导出 ${Object.keys(state.orders).length} 个订单、${n} 张存证照片、${cases.length} 个售后单`);
+  }
+  // 校验导入的数据结构，丢弃格式不对的条目
+  function cleanOrder(o) {
+    if (!o || typeof o.id !== 'string' || !Array.isArray(o.archive)) return null;
+    const archive = o.archive.filter((a) => a && isImg(a.src) && typeof a.sha256 === 'string');
+    return { id: o.id, product: String(o.product || ''), amount: Number(o.amount) || 0, buyer: String(o.buyer || ''),
+      shippedAt: String(o.shippedAt || ''), signedAt: String(o.signedAt || ''), archive };
+  }
+  function cleanCase(c, orders) {
+    if (!c || typeof c.id !== 'string' || !orders[c.orderId] || !Array.isArray(c.images)) return null;
+    const images = c.images.filter((im) => im && isImg(im.src));
+    if (!images.length) return null;
+    const x = { id: c.id, orderId: c.orderId, buyer: String(c.buyer || ''), type: String(c.type || ''), reason: String(c.reason || ''),
+      appliedAt: String(c.appliedAt || ''), images, status: c.status };
+    const r = c.result;
+    if (r && r.score && Array.isArray(r.findings) && Array.isArray(r.images)) {
+      r.images.forEach((im) => { if (im && !isImg(im.heatmap)) im.heatmap = null; if (im && !isImg(im.ela)) im.ela = null; });
+      x.result = r;
+    }
+    return x;
+  }
+  async function importBackup(file) {
+    let data;
+    try { data = JSON.parse(await file.text()); } catch (e) { toast('无法读取：这不是有效的备份文件'); return; }
+    if (!data || data.type !== 'huozhen-backup' || !data.state) { toast('这不是货真凭实的备份文件'); return; }
+    const orders = {};
+    for (const o of Object.values(data.state.orders || {})) { const x = cleanOrder(o); if (x) orders[x.id] = x; }
+    let total = 0, bad = 0;
+    for (const o of Object.values(orders)) for (const a of o.archive) {
+      total++;
+      a.verified = (await M.sha256(toBuffer(a.src))) === a.sha256;
+      if (!a.verified) bad++;
+    }
+    const all = Object.assign({}, state.orders, orders);
+    const cases = (data.state.cases || []).map((c) => cleanCase(c, all)).filter(Boolean);
+    Object.assign(state.orders, orders);
+    for (const [k, v] of Object.entries(data.state.buyers || {})) {
+      if (v && typeof v === 'object') state.buyers[k] = { orders90: Number(v.orders90) || 0, refunds90: Number(v.refunds90) || 0 };
+    }
+    const ids = new Set(cases.map((c) => c.id));
+    state.cases = state.cases.filter((c) => !ids.has(c.id)).concat(cases);
+    if (!selected && state.cases[0]) selected = state.cases[0].id;
+    await persist();
+    renderArchive(); renderStats();
+    const head = `已导入 ${Object.keys(orders).length} 个订单、${cases.length} 个售后单。`;
+    toast(bad ? head + `有 ${bad} 张存证照片与指纹不一致，已标记` : head + `${total} 张存证照片指纹核验通过`);
+  }
+  $('#btn-export').addEventListener('click', exportBackup);
+  $('#btn-import').addEventListener('click', () => $('#backup-file').click());
+  $('#backup-file').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (f) await importBackup(f);
   });
 
   // 大模型设置

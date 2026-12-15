@@ -74,6 +74,10 @@
         <label>发货照片（可多张，建议含商品全貌和细节）<input id="o-files" type="file" accept="image/*" multiple required></label>
         <div class="row"><button class="btn primary" id="o-save">计算指纹并存证</button><span class="note">照片只保存在本机浏览器中，不上传任何服务器。</span></div>
       </form>
+      <div class="panel backup">
+        <div><b>数据备份</b><p class="note" style="margin:4px 0 0">存证和售后记录只保存在本机浏览器。清理浏览器数据或更换电脑前，请先导出备份；导入时会逐张核验存证照片的数字指纹。</p></div>
+        <div class="row"><button class="btn" id="btn-export" type="button">导出备份</button><button class="btn" id="btn-import" type="button">导入备份</button><input type="file" id="backup-file" accept=".json,application/json" hidden></div>
+      </div>
       <div class="archive" id="archive-list"></div>
     </div>
   </section>
@@ -118,6 +122,7 @@
 <div id="report"></div>
 
 <script src="js/samples.js"></script>
+<script src="js/ai-records.js"></script>
 <script src="js/meta.js"></script>
 <script src="js/forensics.js"></script>
 <script src="js/risk.js"></script>

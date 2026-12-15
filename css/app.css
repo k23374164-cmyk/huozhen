@@ -108,6 +108,9 @@ td small{display:block;color:var(--mute);font-size:13px}
 dialog{border:0;padding:0;max-width:min(760px,94vw);width:100%;background:var(--panel);color:var(--ink)}
 dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog form{padding:24px;display:grid;gap:14px}
+.backup{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:26px}
+.backup>div:first-child{flex:1 1 360px}
+.warn{color:var(--brick)}
 .archive{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))}
 .archive .panel{padding:0}
 .archive .panel img{width:100%;height:180px;object-fit:cover}
