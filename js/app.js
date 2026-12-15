@@ -77,7 +77,9 @@
       const ela = await F.ela(im.src, meta.format === 'JPEG');
       const one = { name: im.name, meta, compare: best, ela };
       findings = findings.concat(R.imageFindings(one, ctx));
-      images.push({ name: im.name, format: meta.format, heatmap: best && best.heatmap, archive: best && best.archive, ela: ela.image, exif: meta.exif });
+      // 只有与存档同源时，逐块差异才有意义；不同源的照片不画热力图，避免误导
+      const same = best && best.alignScore > 0.82 && best.median > 0.6;
+      images.push({ name: im.name, format: meta.format, heatmap: same ? best.heatmap : null, similarity: best ? best.alignScore : null, archive: best && best.archive, ela: ela.image, exif: meta.exif });
     }
     findings = findings.concat(R.caseFindings(ctx));
     // 多图时同一发现只保留一次
@@ -162,6 +164,8 @@
     const tabs = [['orig', '买家原图'], ['heat', '比对热力图'], ['ela', '压缩痕迹'], ['arch', '发货存档']];
     let src = im.src, cap = `买家提交：${im.name}`;
     if (view.tab === 'heat' && ri && ri.heatmap) { src = ri.heatmap; cap = '与发货存档逐块比对：红色为与存档不一致的区域，白框为连成片的改动区。'; }
+    else if (view.tab === 'heat' && ri && ri.similarity != null) { cap = `与发货存档不同源（整体相似度 ${pct(Math.max(0, ri.similarity))}），取景和光线都不同，不存在"拿商家图改出破损"的特征，无需逐块比对。`; }
+    else if (view.tab === 'heat') { cap = '该订单没有发货存证，无法比对。'; }
     if (view.tab === 'ela' && ri) { src = ri.ela; cap = '误差水平分析：亮度越高，说明该处压缩历史与周围越不一致。被修改过的区域通常更亮。'; }
     if (view.tab === 'arch' && arch) { src = arch.src; cap = `发货存档：${arch.name} · 存证于 ${arch.savedAt}`; }
     return `<div class="tabs" role="tablist">${tabs.map(([k, t]) =>
