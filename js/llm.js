@@ -4,11 +4,12 @@
 (function () {
   'use strict';
 
+  // 已实测可从网页直接调用（服务端允许跨域）的放在前面
   const PRESETS = [
-    { id: 'zhipu', name: '智谱 GLM-4V-Flash（免费）', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4v-flash' },
-    { id: 'qwen', name: '阿里云百炼 通义千问 VL', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-max' },
-    { id: 'ark', name: '火山方舟 豆包视觉模型', base: 'https://ark.cn-beijing.volces.com/api/v3', model: '填写推理接入点 ID' },
-    { id: 'silicon', name: '硅基流动 Qwen2.5-VL', base: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-VL-72B-Instruct' },
+    { id: 'qwen', name: '阿里云百炼 · 通义千问 VL（推荐）', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-vl-max' },
+    { id: 'silicon', name: '硅基流动 · Qwen2.5-VL', base: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-VL-72B-Instruct' },
+    { id: 'zhipu', name: '智谱 GLM-4V（需转发服务，网页无法直连）', base: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-4v-flash' },
+    { id: 'ark', name: '火山方舟 · 豆包（需转发服务，网页无法直连）', base: 'https://ark.cn-beijing.volces.com/api/v3', model: '填写推理接入点 ID' },
     { id: 'custom', name: '自定义（OpenAI 兼容）', base: '', model: '' }
   ];
 
@@ -57,7 +58,7 @@
         })
       });
     } catch (e) {
-      throw new Error(e.name === 'AbortError' ? '大模型响应超时' : '无法连接大模型服务（网络或跨域限制）：' + e.message);
+      throw new Error(e.name === 'AbortError' ? '大模型响应超时' : '无法连接大模型服务：该服务可能不允许网页直连，请改用阿里云百炼或硅基流动（' + e.message + '）');
     } finally {
       clearTimeout(timer);
     }

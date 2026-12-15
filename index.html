@@ -89,7 +89,7 @@
         <label>模型名称<input id="l-model"></label>
         <label>API Key<input id="l-key" type="password" autocomplete="off"></label>
         <div class="row"><button class="btn primary" id="l-save">保存</button><button class="btn" id="l-test" type="button">测试连接</button><span class="muted" id="l-msg"></span></div>
-        <p class="note">API Key 只保存在本机浏览器。图片由浏览器直接发送到你选择的模型服务，不经过本工具的任何服务器。若浏览器提示跨域错误，说明该服务不允许网页直连，需通过一个简单的转发服务调用。</p>
+        <p class="note">API Key 只保存在本机浏览器。图片由浏览器直接发送到你选择的模型服务，不经过本工具的任何服务器。经实测，阿里云百炼和硅基流动支持网页直连；智谱和火山方舟不允许网页直连，需另行搭建转发服务。</p>
       </form>
     </div>
   </section>
