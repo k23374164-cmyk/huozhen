@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>货真凭实 售后风控</title>
+<meta name="claude:search" content="货真凭实是面向中小电商商家的 AI 售后风控助手：商家发货时拍照存证，买家申请仅退款时上传其图片，工具通过存档比对、元数据与 AIGC 标识检测、压缩痕迹分析和多模态大模型研判，判断图片是否为 AI 伪造，并生成客服回复和平台申诉材料。界面为浅石色底、黑色标尺线与砖红强调色的工作台表格。">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header>
+  <div class="wrap band" style="padding-block:0">
+    <div class="brand"><span class="seal" aria-hidden="true">真</span><b>货真凭实</b><span>AI 电商售后风控助手</span></div>
+    <nav aria-label="主导航">
+      <button id="nav-work" data-view="work" aria-current="true">售后工作台</button>
+      <button id="nav-archive" data-view="archive">发货存证</button>
+      <button id="nav-settings" data-view="settings">大模型设置</button>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <!-- 售后工作台 -->
+  <section id="view-work" class="band">
+    <div class="wrap">
+      <div class="lead">
+        <div>
+          <h1>买家的"破损图"，<br>是拍的，还是 AI 改的？</h1>
+          <p>发货时存证，售后时比对。存档比对、AIGC 标识、压缩痕迹和多模态大模型四路交叉核验，几秒钟给出风险分级、客服话术和申诉材料。结论只用于分流和举证，不会自动拒绝任何退款。</p>
+        </div>
+        <div class="stats" id="stats"></div>
+      </div>
+      <div class="row" style="margin:26px 0 14px">
+        <button class="btn primary" id="btn-new">新建售后单</button>
+        <button class="btn" id="btn-batch">批量研判</button>
+        <button class="btn ghost" id="btn-demo">载入演示案例</button>
+        <span class="muted" id="llm-state"></span>
+      </div>
+      <div class="scroll">
+        <table class="stack" id="queue">
+          <thead><tr><th>售后单</th><th>商品 / 订单</th><th>买家</th><th>类型与理由</th><th>申请时间</th><th>风险</th><th>处置建议</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div id="detail"></div>
+    </div>
+  </section>
+
+  <!-- 发货存证 -->
+  <section id="view-archive" class="band hidden">
+    <div class="wrap">
+      <div class="lead" style="margin-bottom:22px">
+        <div>
+          <h1>发货存证</h1>
+          <p>打包时拍下商品完好的照片，系统立即计算 SHA-256 指纹并记录存证时间。照片之后任何一个像素被改动，指纹都会变化。这是售后比对的基准，也是向平台申诉的证据。</p>
+        </div>
+        <div class="flow">
+          <div><b>拍照</b><span>打包台拍完好商品</span></div>
+          <div><b>指纹</b><span>SHA-256 固定原图</span></div>
+          <div><b>存证</b><span>记录时间与订单</span></div>
+          <div><b>比对</b><span>售后时自动调用</span></div>
+        </div>
+      </div>
+      <form id="form-order" class="panel" style="display:grid;gap:14px;margin-bottom:26px">
+        <h2 style="font-size:20px">新增发货存证</h2>
+        <div class="grid">
+          <label>订单号<input id="o-id" required placeholder="如 DD20261215-0001"></label>
+          <label>商品名称<input id="o-product" required></label>
+          <label>金额（元）<input id="o-amount" type="number" min="0" step="0.01" required></label>
+          <label>买家昵称<input id="o-buyer" required></label>
+          <label>发货时间<input id="o-shipped" type="datetime-local" required></label>
+          <label>签收时间（可稍后补填）<input id="o-signed" type="datetime-local"></label>
+        </div>
+        <label>发货照片（可多张，建议含商品全貌和细节）<input id="o-files" type="file" accept="image/*" multiple required></label>
+        <div class="row"><button class="btn primary" id="o-save">计算指纹并存证</button><span class="note">照片只保存在本机浏览器中，不上传任何服务器。</span></div>
+      </form>
+      <div class="archive" id="archive-list"></div>
+    </div>
+  </section>
+
+  <!-- 设置 -->
+  <section id="view-settings" class="band hidden">
+    <div class="wrap" style="max-width:760px">
+      <h1 style="font-size:clamp(30px,4.4vw,44px);margin-bottom:10px">大模型设置</h1>
+      <p class="muted">接入一个多模态大模型后，系统会把买家图片、存档照和取证发现交给模型综合研判，并由模型撰写客服话术和申诉要点。不接入时，取证功能照常可用，话术和申诉书使用内置模板。</p>
+      <form id="form-llm" class="panel" style="display:grid;gap:14px;margin-top:18px">
+        <label>服务商<select id="l-preset"></select></label>
+        <label>接口地址（Base URL）<input id="l-base" placeholder="https://.../v1"></label>
+        <label>模型名称<input id="l-model"></label>
+        <label>API Key<input id="l-key" type="password" autocomplete="off"></label>
+        <div class="row"><button class="btn primary" id="l-save">保存</button><button class="btn" id="l-test" type="button">测试连接</button><span class="muted" id="l-msg"></span></div>
+        <p class="note">API Key 只保存在本机浏览器。图片由浏览器直接发送到你选择的模型服务，不经过本工具的任何服务器。若浏览器提示跨域错误，说明该服务不允许网页直连，需通过一个简单的转发服务调用。</p>
+      </form>
+    </div>
+  </section>
+</main>
+
+<footer class="band"><div class="wrap">货真凭实 · 原型版本。鉴定结论为辅助参考，最终处理请结合人工判断。演示案例中的图片和订单均为合成数据。</div></footer>
+
+<!-- 新建售后单 -->
+<dialog id="dlg-case">
+  <form method="dialog" id="form-case">
+    <h2 style="font-size:22px">新建售后单</h2>
+    <div class="grid">
+      <label>关联订单<select id="c-order"></select></label>
+      <label>售后类型<select id="c-type"><option>仅退款</option><option>退货退款</option><option>换货</option></select></label>
+      <label>申请理由<input id="c-reason" value="商品破损" required></label>
+      <label>申请时间<input id="c-time" type="datetime-local" required></label>
+      <label>买家近 90 天订单数<input id="c-o90" type="number" min="0" value="1"></label>
+      <label>买家近 90 天售后次数<input id="c-r90" type="number" min="0" value="0"></label>
+    </div>
+    <label>买家提交的图片<input id="c-files" type="file" accept="image/*" multiple required></label>
+    <p class="note">提示：请从售后后台下载买家上传的原图，不要截图，截图会丢失元数据。</p>
+    <div class="row"><button class="btn primary" id="c-save" value="ok">创建并研判</button><button class="btn" value="cancel" formnovalidate>取消</button></div>
+  </form>
+</dialog>
+
+<div id="report"></div>
+
+<script src="js/samples.js"></script>
+<script src="js/meta.js"></script>
+<script src="js/forensics.js"></script>
+<script src="js/risk.js"></script>
+<script src="js/llm.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
