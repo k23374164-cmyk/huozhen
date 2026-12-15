@@ -1,3 +1,4 @@
 # 参赛项目书不公开
 docs/
 __pycache__/
+*.zip
