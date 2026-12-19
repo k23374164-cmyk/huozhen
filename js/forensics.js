@@ -1,6 +1,7 @@
 // 货真凭实 · 图像取证
 // 1) 存档比对：在商家发货存档图中搜索与买家图最匹配的区域（允许裁剪、缩放、水平镜像，
-//    并去除截图的纯色边框），由粗到细对齐后逐块计算结构相似度（SSIM），定位被局部改动的区域。
+//    并去除截图的边框），由粗到细对齐后逐块计算结构相似度（SSIM），定位被局部改动的区域；
+//    再用更小的块复查一遍，找出细裂纹这类只有一两个像素宽的新增线条。
 // 2) 误差水平分析（ELA）：对 JPEG 重新压缩，找出压缩历史与周围不一致的区域。
 (function () {
   'use strict';
@@ -65,11 +66,22 @@
       for (let i = 0; i < n; i++) v += (at(i) - m) ** 2;
       return Math.sqrt(v / n) < 3;
     };
-    let t = 0, b = h - 1, l = 0, r = w - 1;
-    while (t < h * 0.3 && flat(w, (x) => g[t * w + x])) t++;
-    while (b > h * 0.7 && flat(w, (x) => g[b * w + x])) b--;
-    while (l < w * 0.3 && flat(b - t + 1, (y) => g[(t + y) * w + l])) l++;
-    while (r > w * 0.7 && flat(b - t + 1, (y) => g[(t + y) * w + r])) r--;
+    // 取最长的一段"非纯色"行（列）作为照片区域：手机截图的状态栏有时间、图标等文字，
+    // 不能只从外向内剥纯色行；横图在竖屏截图里上下留白常超过三成
+    const band = (n, isFlat) => {
+      const gap = Math.max(1, Math.round(n * 0.02));
+      let s0 = -1, last = -1, best = [0, n - 1, -1];
+      const close = () => { if (s0 >= 0 && last - s0 > best[2]) best = [s0, last, last - s0]; };
+      for (let i = 0; i < n; i++) {
+        if (isFlat(i)) continue;
+        if (s0 < 0 || i - last > gap + 1) { close(); s0 = i; }
+        last = i;
+      }
+      close();
+      return best[2] + 1 >= n * 0.2 ? best : [0, n - 1];
+    };
+    const [t, b] = band(h, (y) => flat(w, (x) => g[y * w + x]));
+    const [l, r] = band(w, (x) => flat(b - t + 1, (y) => g[(t + y) * w + x]));
     if (t < 2 && l < 2 && h - 1 - b < 2 && w - 1 - r < 2) return { x: 0, y: 0, w: W, h: H, trimmed: false };
     // 向内多收一行，避开边界上的过渡像素
     const x0 = Math.round((l + (l ? 1 : 0)) / k), y0 = Math.round((t + (t ? 1 : 0)) / k);
@@ -82,11 +94,21 @@
   function align(buyer, archive, box) {
     const T = 48;
     const aw = archive.naturalWidth, ah = archive.naturalHeight;
+    // 大图先缩到 1600 像素以内再反复取样，坐标仍按原图计算（千万像素存档图明显提速）
+    const q = Math.min(1, 1600 / Math.max(aw, ah));
+    let src = archive;
+    if (q < 1) {
+      src = canvas(Math.round(aw * q), Math.round(ah * q));
+      const sc = src.getContext('2d');
+      sc.imageSmoothingQuality = 'high';
+      sc.drawImage(archive, 0, 0, src.width, src.height);
+    }
+    const ga = (w, h, sx, sy, sw, sh) => gray(src, w, h, sx * q, sy * q, sw * q, sh * q);
     const tb = gray(buyer, T, T, box.x, box.y, box.w, box.h);
     const ar = box.w / box.h;
     const best = [{ score: -1 }, { score: -1 }];   // [不翻转, 水平镜像]
     const consider = (sx, sy, cw, ch) => {
-      const g = gray(archive, T, T, sx, sy, cw, ch);
+      const g = ga(T, T, sx, sy, cw, ch);
       const s0 = ncc(tb, g), s1 = ncc(tb, flipH(g, T, T));
       if (s0 > best[0].score) best[0] = { score: s0, sx, sy, sw: cw, sh: ch, flip: false };
       if (s1 > best[1].score) best[1] = { score: s1, sx, sy, sw: cw, sh: ch, flip: true };
@@ -115,36 +137,45 @@
     }
     return plain;
 
-    // 由粗到细微调：在 96、256 像素下逐步缩小步长，调整中心位置和缩放
+    // 由粗到细微调：在 96、256、512 像素下逐步缩小步长，调整中心位置、宽和高。
+    // 最后一级允许宽、高分别微调（长宽比最多偏离 1.5%），以吸收截图去边时一两个像素的误差
     function refine(cur) {
-      const kr = cur.sh / cur.sw;
+      const ar0 = cur.sw / cur.sh;   // 候选区域自身的长宽比（整图拉伸时与买家图不同）
       const clamp = (c) => {
-        const cw = Math.min(c.cw, aw, ah / kr), ch = cw * kr;
-        return { cx: Math.min(aw - cw / 2, Math.max(cw / 2, c.cx)), cy: Math.min(ah - ch / 2, Math.max(ch / 2, c.cy)), cw };
+        const cw = Math.min(c.cw, aw, ah * ar0 * (1 + c.tol));
+        let ch = Math.min(c.ch, ah);
+        ch = Math.min(Math.max(ch, cw / ar0 / (1 + c.tol)), cw / ar0 * (1 + c.tol), ah);
+        return { cx: Math.min(aw - cw / 2, Math.max(cw / 2, c.cx)), cy: Math.min(ah - ch / 2, Math.max(ch / 2, c.cy)), cw, ch, tol: c.tol };
       };
-      let c = clamp({ cx: cur.sx + cur.sw / 2, cy: cur.sy + cur.sh / 2, cw: cur.sw });
-      for (const R of [96, 256]) {
+      let c = clamp({ cx: cur.sx + cur.sw / 2, cy: cur.sy + cur.sh / 2, cw: cur.sw, ch: cur.sh, tol: 0 });
+      // 最后一级的分辨率不超过买家图本身，避免在放大后的插值像素上"过拟合"
+      const R3 = Math.min(512, Math.round(Math.max(box.w, box.h)));
+      const stages = [[96, 4, 80, 0], [256, 4, 80, 0]];
+      if (R3 > 320) stages.push([R3, 1, 30, 0.015]);
+      for (const [R, s0, maxIt, tol] of stages) {
+        c = clamp(Object.assign(c, { tol }));
         const rw = ar >= 1 ? R : Math.max(16, Math.round(R * ar)), rh = ar >= 1 ? Math.max(16, Math.round(R / ar)) : R;
         const tr = gray(buyer, rw, rh, box.x, box.y, box.w, box.h);
         const f = (q) => {
-          const g = gray(archive, rw, rh, q.cx - q.cw / 2, q.cy - q.cw * kr / 2, q.cw, q.cw * kr);
+          const g = ga(rw, rh, q.cx - q.cw / 2, q.cy - q.ch / 2, q.cw, q.ch);
           return ncc(tr, cur.flip ? flipH(g, rw, rh) : g);
         };
-        let sc = f(c), step = Math.max(1, 4 * c.cw / R);
-        const minStep = Math.max(0.25, 0.5 * c.cw / Math.max(rw, rh) * (rw >= rh ? 1 : rw / rh));
-        for (let guard = 0; step >= minStep && guard < 80; guard++) {
+        let sc = f(c), step = Math.max(0.5, s0 * c.cw / R);
+        const minStep = Math.max(0.2, 0.5 * c.cw / Math.max(rw, rh) * (rw >= rh ? 1 : rw / rh));
+        for (let guard = 0; step >= minStep && guard < maxIt; guard++) {
           let moved = false;
-          for (const [dx, dy, dw] of [[step, 0, 0], [-step, 0, 0], [0, step, 0], [0, -step, 0], [0, 0, 2 * step], [0, 0, -2 * step]]) {
-            const q = clamp({ cx: c.cx + dx, cy: c.cy + dy, cw: c.cw + dw });
+          for (const [dx, dy, dw, dh] of [[1, 0, 0, 0], [-1, 0, 0, 0], [0, 1, 0, 0], [0, -1, 0, 0], [0, 0, 2, 2 / ar0], [0, 0, -2, -2 / ar0], [0, 0, 0, 2], [0, 0, 0, -2]]) {
+            if (!tol && dw === 0 && dh) continue;
+            const q = clamp({ cx: c.cx + dx * step, cy: c.cy + dy * step, cw: c.cw + dw * step, ch: c.ch + dh * step, tol });
             const v = f(q);
             if (v > sc) { sc = v; c = q; moved = true; }
           }
           if (!moved) step /= 2;
         }
       }
-      const sx = c.cx - c.cw / 2, sy = c.cy - c.cw * kr / 2, sw = c.cw, sh = c.cw * kr;
+      const sx = c.cx - c.cw / 2, sy = c.cy - c.ch / 2, sw = c.cw, sh = c.ch;
       // 相似度仍按 48 像素缩略图计算，与粗搜阶段的判定阈值保持一致
-      const g = gray(archive, T, T, sx, sy, sw, sh);
+      const g = ga(T, T, sx, sy, sw, sh);
       return { score: ncc(tb, cur.flip ? flipH(g, T, T) : g), sx, sy, sw, sh, flip: cur.flip };
     }
   }
@@ -169,7 +200,7 @@
   function blockSsim(a, b, w, h, B) {
     const C1 = 6.5025, C2 = 58.5225;
     const gx = Math.floor(w / B), gy = Math.floor(h / B);
-    const out = new Float32Array(gx * gy);
+    const out = new Float32Array(gx * gy), gain = new Float32Array(gx * gy);
     for (let by = 0; by < gy; by++) {
       for (let bx = 0; bx < gx; bx++) {
         let ma = 0, mb = 0;
@@ -185,9 +216,11 @@
         }
         va /= n - 1; vb /= n - 1; cov /= n - 1;
         out[by * gx + bx] = ((2 * ma * mb + C1) * (2 * cov + C2)) / ((ma * ma + mb * mb + C1) * (va + vb + C2));
+        // 买家图相对存档图"多出来的纹理"（方差比），用于识别新增的线条
+        gain[by * gx + bx] = (va + C2) / (vb + C2);
       }
     }
-    return { map: out, gx, gy };
+    return { map: out, gain, gx, gy };
   }
 
   function median(arr) {
@@ -267,6 +300,17 @@
         if ((dx || dy) && flags[(y + dy) * gx + x + dx] && x + dx >= 0 && x + dx < gx) nb++;
       }
       if (!nb && map[i] > med - 0.45) flags[i] = 0;
+    }
+    // 细粒度复查：细裂纹只占一两个像素宽，在 16 像素块里会被"平均掉"；
+    // 再用 8 像素块找特别明显、且买家图比存档图多出纹理（方差 3 倍以上）的新增线条，
+    // 命中则标记所在的 16 像素块。只认"多出来的结构"，避免轻微错位造成误报
+    const fine = blockSsim(a, b, w, h, 8);
+    const thr8 = Math.min(0.35, median(fine.map) - 0.5);
+    for (let j = 0; j < fine.map.length; j++) {
+      if (fine.map[j] >= thr8 || fine.gain[j] < 3) continue;
+      const fx = j % fine.gx, fy = (j / fine.gx) | 0;
+      const i = (fy >> 1) * gx + (fx >> 1);
+      if (i < flags.length && (fx >> 1) < gx) { flags[i] = 1; values[i] = Math.max(values[i], med - map[i], 0.3); }
     }
     const changed = flags.reduce((s, v) => s + v, 0);
     const boxes = regions(flags, gx, gy);
