@@ -5,7 +5,7 @@
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const pct = (x) => Math.round(x * 100) + '%';
 
-  let state = { orders: {}, cases: [], buyers: {} };
+  let state = { orders: {}, cases: [], buyers: {}, library: [] };
   let selected = null;
   const view = { tab: 'orig', img: 0 };
 
@@ -26,7 +26,7 @@
     const db = await dbp; if (!db) return;
     return new Promise((resolve) => {
       const r = db.transaction('kv').objectStore('kv').get('state');
-      r.onsuccess = () => { if (r.result) state = r.result; resolve(); };
+      r.onsuccess = () => { if (r.result) state = r.result; state.library = state.library || []; resolve(); };
       r.onerror = () => resolve();
     });
   }
@@ -71,29 +71,70 @@
   const isImg = (v) => typeof v === 'string' && /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+$/i.test(v);
   const hostOf = (u) => { try { return new URL(u).host; } catch (e) { return ''; } };
 
+  // —— 比对底图 ——
+  // 买家伪造"破损图"的底图，常见的是店铺公开的商品主图、详情图，或商家发货前发给买家确认的实拍照，
+  // 不一定是本单的发货存档。因此依次检索：本单发货存档、商品图库（同名商品）、同一商品其他订单的发货存档。
+  // 同一张图（指纹相同）只比对一次，优先本单存档
+  function refsFor(order) {
+    const refs = [], seen = new Set();
+    const add = (r) => { if (seen.has(r.sha256)) return false; seen.add(r.sha256); refs.push(r); return true; };
+    order.archive.forEach((a, i) => add({ key: `o:${order.id}:${i}`, label: '商家发货存档照', name: a.name, src: a.src, sha256: a.sha256, savedAt: a.savedAt }));
+    for (const p of state.library || []) {
+      if (!p.product || p.product === order.product) add({ key: 'l:' + p.id, label: LIB_LABEL[p.kind] || '店铺图片', name: p.name, src: p.src, sha256: p.sha256, savedAt: p.savedAt });
+    }
+    let n = 0;
+    for (const o of Object.values(state.orders)) {
+      if (o.id === order.id || o.product !== order.product) continue;
+      o.archive.forEach((a, i) => {
+        if (n < 12 && add({ key: `o:${o.id}:${i}`, label: `订单 ${o.id} 的发货存档照`, name: a.name, src: a.src, sha256: a.sha256, savedAt: a.savedAt })) n++;
+      });
+    }
+    return refs;
+  }
+  const LIB_KINDS = ['商品主图', '商品详情图', '发货前发给买家的确认照', '买家秀 / 评价图'];
+  const LIB_LABEL = { '商品主图': '店铺商品主图', '商品详情图': '店铺商品详情图', '发货前发给买家的确认照': '发货前发给买家的确认照', '买家秀 / 评价图': '店铺收录的买家秀' };
+  function refOf(order, ri) {
+    const refs = refsFor(order);
+    return (ri && refs.find((r) => r.key === ri.ref)) || (ri && refs.find((r) => r.name === ri.archive)) || refs[0];
+  }
+  // 申诉证据：本单发货存档，加上与买家图同源的其他商家图片
+  function evidenceFor(order, images) {
+    const used = new Set(images.filter((im) => im.same).map((im) => im.ref));
+    return refsFor(order).filter((r) => r.key.startsWith(`o:${order.id}:`) || used.has(r.key));
+  }
+  // 补证码：每单随机 4 位数，请买家手写后与问题处一起拍照
+  function challenge() {
+    const a = new Uint32Array(1); crypto.getRandomValues(a);
+    return String(1000 + (a[0] % 9000));
+  }
+
   // —— 研判流程 ——
   async function analyze(c) {
     const order = state.orders[c.orderId];
     const buyer = state.buyers[c.buyer];
     const ctx = {
       shippedAt: R.local(order.shippedAt), signedAt: R.local(order.signedAt), appliedAt: R.local(c.appliedAt),
-      buyer, hasArchive: order.archive.length > 0
+      buyer, hasArchive: false
     };
+    const refs = refsFor(order);
+    ctx.hasArchive = refs.length > 0;
+    if (!c.challenge) c.challenge = challenge();
     const images = [];
     let findings = [];
     for (const im of c.images) {
       const meta = M.parse(toBuffer(im.src));
       let best = null;
-      for (const a of order.archive) {
+      for (const a of refs) {
         const cmp = await F.compare(im.src, a.src);
-        if (!best || cmp.alignScore > best.alignScore) { best = cmp; best.archive = a.name; }
+        if (!best || cmp.alignScore > best.alignScore) { best = cmp; best.archive = a.name; best.ref = a.key; best.refLabel = a.label; }
       }
       const ela = await F.ela(im.src, meta.format === 'JPEG');
       const one = { name: im.name, meta, compare: best, ela };
       findings = findings.concat(R.imageFindings(one, ctx));
       // 只有与存档同源时，逐块差异才有意义；不同源的照片不画热力图，避免误导
       const same = best && best.alignScore > 0.82 && best.median > 0.6;
-      images.push({ name: im.name, format: meta.format, heatmap: same ? best.heatmap : null, similarity: best ? best.alignScore : null, archive: best && best.archive, ela: ela.image, exif: meta.exif });
+      images.push({ name: im.name, format: meta.format, heatmap: same ? best.heatmap : null, similarity: best ? best.alignScore : null, archive: best && best.archive,
+        ref: best && best.ref, refLabel: best && best.refLabel, same: !!same, ela: ela.image, exif: meta.exif });
     }
     findings = findings.concat(R.caseFindings(ctx));
     // 多图时同一发现只保留一次
@@ -103,7 +144,7 @@
     c.result = {
       at: nowInput(), findings, score, images,
       reply: R.replyTemplate(c, score),
-      appeal: R.appealTemplate(c, order, score, findings, order.archive),
+      appeal: R.appealTemplate(c, order, score, findings, evidenceFor(order, images)),
       ai: null
     };
     c.status = score.action;
@@ -113,11 +154,11 @@
   async function runAI(c) {
     const order = state.orders[c.orderId];
     const buyerImages = await Promise.all(c.images.map((im) => F.thumb(im.src)));
-    const archiveName = c.result.images[0] && c.result.images[0].archive;
-    const arch = order.archive.find((a) => a.name === archiveName) || order.archive[0];
+    const arch = refOf(order, c.result.images[0]);
     const archiveImage = arch ? await F.thumb(arch.src) : null;
     const base = c.result.findings.filter((f) => f.mod !== 'AI 研判');
-    const out = await L.review({ buyerImages, archiveImage, findings: base, order, aftersale: c });
+    const ask = c.result.score.level !== 'low' ? c.challenge : '';
+    const out = await L.review({ buyerImages, archiveImage, archiveLabel: arch && arch.label, challenge: ask, findings: base, order, aftersale: c });
     out.at = nowInput().replace('T', ' ');
     out.host = hostOf(L.load().base);
     applyAI(c, out);
@@ -137,8 +178,14 @@
     c.result.findings = [fAI].concat(base);
     c.result.score = R.score(c.result.findings);
     c.result.ai = out;
-    if (out.reply) c.result.reply = out.reply;
-    c.result.appeal = R.appealTemplate(c, order, c.result.score, c.result.findings, order.archive)
+    if (out.reply) {
+      c.result.reply = out.reply;
+      // 大模型若漏写补证码，补在末尾
+      if (c.result.score.level !== 'low' && c.challenge && !out.reply.includes(c.challenge)) {
+        c.result.reply += `\n另外麻烦在问题处旁边放一张手写"补证码 ${c.challenge}"和今天日期的纸条，一起拍照发给我们，谢谢～`;
+      }
+    }
+    c.result.appeal = R.appealTemplate(c, order, c.result.score, c.result.findings, evidenceFor(order, c.result.images))
       .replace('三、核查发现\n', '三、核查发现\n综合研判：' + (out.appeal || out.verdict || '') + '\n');
     c.status = c.result.score.action;
   }
@@ -197,14 +244,14 @@
     const im = c.images[view.img] || c.images[0];
     const ri = r && r.images[view.img];
     const order = state.orders[c.orderId];
-    const arch = order.archive.find((a) => ri && a.name === ri.archive) || order.archive[0];
-    const tabs = [['orig', '买家原图'], ['heat', '比对热力图'], ['ela', '压缩痕迹'], ['arch', '发货存档']];
+    const arch = ri && ri.same ? refOf(order, ri) : refOf(order, null);
+    const tabs = [['orig', '买家原图'], ['heat', '比对热力图'], ['ela', '压缩痕迹'], ['arch', '比对底图']];
     let src = im.src, cap = `买家提交：${im.name}`;
-    if (view.tab === 'heat' && ri && ri.heatmap) { src = ri.heatmap; cap = '与发货存档逐块比对：红色为与存档不一致的区域，白框为连成片的改动区。'; }
-    else if (view.tab === 'heat' && ri && ri.similarity != null) { cap = `与发货存档不同源（整体相似度 ${pct(Math.max(0, ri.similarity))}），取景和光线都不同，不存在"拿商家图改出破损"的特征，无需逐块比对。`; }
-    else if (view.tab === 'heat') { cap = '该订单没有发货存证，无法比对。'; }
+    if (view.tab === 'heat' && ri && ri.heatmap) { src = ri.heatmap; cap = `与${ri.refLabel || '商家发货存档照'}逐块比对：红色为不一致的区域，白框为连成片的改动区。`; }
+    else if (view.tab === 'heat' && ri && ri.similarity != null) { cap = `与商家的发货存档和商品图片都不同源（最高相似度 ${pct(Math.max(0, ri.similarity))}），取景和光线都不同，不存在"拿商家图改出破损"的特征，无需逐块比对。`; }
+    else if (view.tab === 'heat') { cap = '该订单没有发货存证，商品图库中也没有该商品的图片，无法比对。'; }
     if (view.tab === 'ela' && ri) { src = ri.ela; cap = '误差水平分析：亮度越高，说明该处压缩历史与周围越不一致。被修改过的区域通常更亮。'; }
-    if (view.tab === 'arch' && arch) { src = arch.src; cap = `发货存档：${arch.name} · 存证于 ${arch.savedAt}`; }
+    if (view.tab === 'arch' && arch) { src = arch.src; cap = `${arch.label}：${arch.name} · 存证于 ${arch.savedAt}`; }
     return `<div class="tabs" role="tablist">${tabs.map(([k, t]) =>
       `<button role="tab" id="tab-${k}" data-tab="${k}" aria-selected="${view.tab === k}">${t}</button>`).join('')}</div>
       <div class="shot"><img src="${src}" alt="${esc(cap)}"></div><div class="cap">${esc(cap)}</div>
@@ -231,6 +278,7 @@
           <div style="color:var(--${s.level === 'high' ? 'brick' : s.level === 'mid' ? 'amber' : 'ok'})"><div class="meter"><i style="width:${pct(s.score)}"></i></div></div>
         </div>
         <p style="margin-top:0">${esc(s.advice)}</p>
+        ${s.level !== 'low' && c.challenge ? `<p class="note challenge"><b>补证码 ${esc(c.challenge)}</b>　每单随机生成，已写入客服回复：请买家把写有补证码和当天日期的纸条放在问题处旁，从正面、侧面各拍一张。AI 能改出一张假图，但很难临时按要求改出带指定数字、多个角度且彼此一致的照片。</p>` : ''}
         <p class="muted">${esc(c.id)} · ${esc(o.product)} · ¥${esc(o.amount)} · 买家 ${esc(c.buyer)} · 发货 ${esc(o.shippedAt.replace('T', ' '))} · 签收 ${esc((o.signedAt || '—').replace('T', ' '))}</p>
         ${viewerHtml(c)}
       </div>
@@ -269,13 +317,23 @@
     c.busy = false; renderAll();
   }
 
-  // —— 渲染：发货存证 ——
+  // —— 渲染：发货存证与商品图库 ——
   function renderArchive() {
+    const lib = state.library || [];
+    $('#g-kind').innerHTML = LIB_KINDS.map((k) => `<option>${esc(k)}</option>`).join('');
+    $('#dl-products').innerHTML = [...new Set(Object.values(state.orders).map((o) => o.product))].map((p) => `<option value="${esc(p)}">`).join('');
+    $('#lib-list').innerHTML = lib.length ? `<h2 class="libhead">商品图库 · ${lib.length} 张</h2><div class="archive">${lib.map((p) => `<div class="panel">
+      <img src="${p.src}" alt="${esc(p.kind)}">
+      <div><b>${esc(p.product || '全部商品')}</b><div class="muted">${esc(p.kind)} · ${esc(p.name)}</div>
+      <div class="note" style="margin-top:8px">登记于 ${esc(p.savedAt)}<br>SHA-256 <code>${esc(p.sha256)}</code>${p.verified === false ? '<br><b class="warn">指纹核验不一致：这张图片在导出后被改动过</b>' : ''}</div>
+      <button class="btn" type="button" data-del-lib="${esc(p.id)}">移出图库</button></div></div>`).join('')}</div>` : '';
     const list = Object.values(state.orders);
+    $('#ord-head').textContent = list.length ? `发货存证 · ${list.length} 单` : '';
     $('#archive-list').innerHTML = list.length ? list.map((o) => `<div class="panel">
       ${o.archive[0] ? `<img src="${o.archive[0].src}" alt="${esc(o.product)}">` : ''}
       <div><b>${esc(o.product)}</b><div class="muted">${esc(o.id)} · ¥${esc(o.amount)} · ${esc(o.buyer)}</div>
       <div class="muted">发货 ${esc(o.shippedAt.replace('T', ' '))}</div>
+      ${o.archive.length ? '' : '<div class="note" style="margin-top:8px">未拍发货照片，售后时与商品图库比对</div>'}
       ${o.archive.map((a) => `<div class="note" style="margin-top:8px">${esc(a.name)} · 存证于 ${esc(a.savedAt)}<br>SHA-256 <code>${esc(a.sha256)}</code>${a.verified === false ? '<br><b class="warn">指纹核验不一致：这张照片在导出后被改动过</b>' : ''}</div>`).join('')}
       </div></div>`).join('') : '<div class="empty">还没有存证记录。</div>';
   }
@@ -304,14 +362,14 @@
   function report(c) {
     const o = state.orders[c.orderId], r = c.result, s = r.score;
     const ri = r.images[0] || {};
-    const arch = o.archive.find((a) => a.name === ri.archive) || o.archive[0];
+    const arch = ri.same ? refOf(o, ri) : refOf(o, null);
     $('#report').innerHTML = `<h1>售后图片鉴定报告</h1>
       <p>报告生成：${esc(nowInput().replace('T', ' '))} · 货真凭实 AI 电商售后风控助手</p>
       <p><b>结论：${s.label}（${pct(s.score)}），${esc(s.action)}。</b>${esc(s.advice)}</p>
       <p>${esc(c.id)} · 订单 ${esc(o.id)} · ${esc(o.product)} · ¥${esc(o.amount)} · 买家 ${esc(c.buyer)} · ${esc(c.type)}（${esc(c.reason)}）</p>
       <div class="imgs"><figure><img src="${c.images[0].src}" alt=""><figcaption>买家提交原图</figcaption></figure>
-      ${arch ? `<figure><img src="${arch.src}" alt=""><figcaption>发货存档（SHA-256 ${esc(arch.sha256.slice(0, 16))}…）</figcaption></figure>` : ''}</div>
-      <div class="imgs">${ri.heatmap ? `<figure><img src="${ri.heatmap}" alt=""><figcaption>存档比对热力图</figcaption></figure>` : ''}
+      ${arch ? `<figure><img src="${arch.src}" alt=""><figcaption>${esc(arch.label)}（SHA-256 ${esc(arch.sha256.slice(0, 16))}…）</figcaption></figure>` : ''}</div>
+      <div class="imgs">${ri.heatmap ? `<figure><img src="${ri.heatmap}" alt=""><figcaption>比对热力图</figcaption></figure>` : ''}
       ${ri.ela ? `<figure><img src="${ri.ela}" alt=""><figcaption>误差水平分析</figcaption></figure>` : ''}</div>
       <h2>证据与发现</h2>${findingsHtml(r.findings)}
       <h2>申诉材料</h2><pre>${esc($('#t-appeal') ? $('#t-appeal').value : r.appeal)}</pre>
@@ -343,16 +401,24 @@
       mk('DD20261210-0093', 'j***9', '2026-12-10T16:05', '2026-12-12T14:20', '2026-12-10 16:05'),
       mk('DD20261211-0142', 'w***n', '2026-12-11T11:20', '2026-12-13T18:40', '2026-12-11 11:20')
     ];
+    // 案例四：礼盒款新品，发货时没有拍照存证，但店铺主图已登记在商品图库
+    const gift = '手工红釉陶瓷咖啡杯碟套装（礼盒款）';
+    const main = S['listing_main.jpg'];
+    orders.push({ id: 'DD20261212-0207', product: gift, amount: 168, buyer: 'm***8', shippedAt: '2026-12-12T17:40', signedAt: '2026-12-14T09:30', archive: [] });
     orders.forEach((o) => { state.orders[o.id] = o; });
+    state.library = (state.library || []).filter((p) => p.id !== 'G-demo-main').concat([{ id: 'G-demo-main', product: gift, kind: '商品主图',
+      name: '礼盒款_主图1.jpg', src: main, sha256: await M.sha256(toBuffer(main)), savedAt: '2026-12-01 10:00' }]);
     Object.assign(state.buyers, {
       '小***鹿': { orders90: 9, refunds90: 6 },
       'j***9': { orders90: 14, refunds90: 8 },
-      'w***n': { orders90: 3, refunds90: 0 }
+      'w***n': { orders90: 3, refunds90: 0 },
+      'm***8': { orders90: 4, refunds90: 1 }
     });
     const cases = [
-      { id: 'SH-1201', orderId: 'DD20261210-0088', buyer: '小***鹿', type: '仅退款', reason: '收到时杯子开裂', appliedAt: '2026-12-12T10:11', images: [{ name: '买家图_1201.png', src: S['case1_buyer_aigc.png'] }] },
-      { id: 'SH-1202', orderId: 'DD20261210-0093', buyer: 'j***9', type: '仅退款', reason: '杯身和碟子有裂纹', appliedAt: '2026-12-12T14:26', images: [{ name: '买家图_1202.jpg', src: S['case2_buyer_stripped.jpg'] }] },
-      { id: 'SH-1203', orderId: 'DD20261211-0142', buyer: 'w***n', type: '退货退款', reason: '釉色比图片暗', appliedAt: '2026-12-13T19:32', images: [{ name: '买家图_1203.jpg', src: S['case3_buyer_real.jpg'] }] }
+      { id: 'SH-1201', orderId: 'DD20261210-0088', buyer: '小***鹿', type: '仅退款', reason: '收到时杯子开裂', appliedAt: '2026-12-12T10:11', challenge: '3817', images: [{ name: '买家图_1201.png', src: S['case1_buyer_aigc.png'] }] },
+      { id: 'SH-1202', orderId: 'DD20261210-0093', buyer: 'j***9', type: '仅退款', reason: '杯身和碟子有裂纹', appliedAt: '2026-12-12T14:26', challenge: '5294', images: [{ name: '买家图_1202.jpg', src: S['case2_buyer_stripped.jpg'] }] },
+      { id: 'SH-1203', orderId: 'DD20261211-0142', buyer: 'w***n', type: '退货退款', reason: '釉色比图片暗', appliedAt: '2026-12-13T19:32', challenge: '7026', images: [{ name: '买家图_1203.jpg', src: S['case3_buyer_real.jpg'] }] },
+      { id: 'SH-1204', orderId: 'DD20261212-0207', buyer: 'm***8', type: '仅退款', reason: '收到时杯身和碟子都裂了', appliedAt: '2026-12-14T09:47', challenge: '4639', images: [{ name: '买家图_1204.jpg', src: S['case4_buyer_listing.jpg'] }] }
     ];
     state.cases = state.cases.filter((c) => !cases.some((d) => d.id === c.id)).concat(cases);
     selected = 'SH-1202';
@@ -365,7 +431,7 @@
       applyAI(c, Object.assign({}, rec, { recorded: true }));
     }
     await persist(); renderAll();
-    toast('已载入 3 个演示案例（图片与订单均为合成数据）');
+    toast('已载入 4 个演示案例（图片与订单均为合成数据）');
   }
 
   // —— 事件 ——
@@ -413,6 +479,14 @@
     clearTimeout(window.__hzSave); window.__hzSave = setTimeout(persist, 600);
   });
   $('#btn-demo').addEventListener('click', loadDemo);
+  $('#dl-arch').addEventListener('click', (e) => {
+    e.preventDefault();
+    const S = window.HZ_SAMPLES;
+    if (!S) { toast('缺少演示样例文件'); return; }
+    const a = document.createElement('a');
+    a.href = S['archive_shipping.jpg']; a.download = 'huozhen-demo-archive.jpg';
+    document.body.appendChild(a); a.click(); a.remove();
+  });
   $('#btn-batch').addEventListener('click', async () => {
     const todo = state.cases.filter((c) => !c.result || (L.ready() && !c.result.ai));
     if (!todo.length) { toast('没有待研判的售后单'); return; }
@@ -466,13 +540,37 @@
     renderArchive(); toast('已存证 ' + archive.length + ' 张照片');
   });
 
+  // 商品图库
+  $('#form-lib').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const files = Array.from($('#g-files').files);
+    if (!files.length) return;
+    const btn = $('#g-save'); btn.disabled = true; btn.textContent = '计算中…';
+    const product = $('#g-product').value.trim(), kind = $('#g-kind').value;
+    for (const f of files) {
+      const src = await readFile(f);
+      state.library.push({ id: 'G' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), product, kind, name: f.name, src,
+        sha256: await M.sha256(toBuffer(src)), savedAt: nowInput().replace('T', ' ') });
+    }
+    await persist();
+    e.target.reset();
+    btn.disabled = false; btn.textContent = '计算指纹并加入图库';
+    renderArchive(); toast(`已加入图库 ${files.length} 张`);
+  });
+  $('#lib-list').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-del-lib]');
+    if (!b) return;
+    state.library = state.library.filter((p) => p.id !== b.dataset.delLib);
+    await persist(); renderArchive(); toast('已移出图库');
+  });
+
   // 数据备份
   function exportBackup() {
     const cases = state.cases.map((c) => { const x = Object.assign({}, c); delete x.busy; return x; });
-    const data = { type: 'huozhen-backup', version: 1, exportedAt: nowInput().replace('T', ' '), state: { orders: state.orders, buyers: state.buyers, cases } };
+    const data = { type: 'huozhen-backup', version: 1, exportedAt: nowInput().replace('T', ' '), state: { orders: state.orders, buyers: state.buyers, cases, library: state.library || [] } };
     download(`huozhen-backup_${stamp()}.json`, JSON.stringify(data));
     const n = Object.values(state.orders).reduce((k, o) => k + o.archive.length, 0);
-    toast(`已导出 ${Object.keys(state.orders).length} 个订单、${n} 张存证照片、${cases.length} 个售后单`);
+    toast(`已导出 ${Object.keys(state.orders).length} 个订单、${n} 张存证照片、${(state.library || []).length} 张图库图片、${cases.length} 个售后单`);
   }
   // 校验导入的数据结构，丢弃格式不对的条目
   function cleanOrder(o) {
@@ -481,12 +579,17 @@
     return { id: o.id, product: String(o.product || ''), amount: Number(o.amount) || 0, buyer: String(o.buyer || ''),
       shippedAt: String(o.shippedAt || ''), signedAt: String(o.signedAt || ''), archive };
   }
+  function cleanLib(p) {
+    if (!p || typeof p.id !== 'string' || !isImg(p.src) || typeof p.sha256 !== 'string') return null;
+    return { id: p.id, product: String(p.product || ''), kind: LIB_KINDS.includes(p.kind) ? p.kind : LIB_KINDS[0], name: String(p.name || ''), src: p.src, sha256: p.sha256, savedAt: String(p.savedAt || '') };
+  }
   function cleanCase(c, orders) {
     if (!c || typeof c.id !== 'string' || !orders[c.orderId] || !Array.isArray(c.images)) return null;
     const images = c.images.filter((im) => im && isImg(im.src));
     if (!images.length) return null;
     const x = { id: c.id, orderId: c.orderId, buyer: String(c.buyer || ''), type: String(c.type || ''), reason: String(c.reason || ''),
       appliedAt: String(c.appliedAt || ''), images, status: c.status };
+    if (/^\d{4}$/.test(String(c.challenge))) x.challenge = String(c.challenge);
     const r = c.result;
     if (r && r.score && Array.isArray(r.findings) && Array.isArray(r.images)) {
       r.images.forEach((im) => { if (im && !isImg(im.heatmap)) im.heatmap = null; if (im && !isImg(im.ela)) im.ela = null; });
@@ -506,6 +609,14 @@
       a.verified = (await M.sha256(toBuffer(a.src))) === a.sha256;
       if (!a.verified) bad++;
     }
+    const lib = (data.state.library || []).map(cleanLib).filter(Boolean);
+    for (const p of lib) {
+      total++;
+      p.verified = (await M.sha256(toBuffer(p.src))) === p.sha256;
+      if (!p.verified) bad++;
+    }
+    const libIds = new Set(lib.map((p) => p.id));
+    state.library = (state.library || []).filter((p) => !libIds.has(p.id)).concat(lib);
     const all = Object.assign({}, state.orders, orders);
     const cases = (data.state.cases || []).map((c) => cleanCase(c, all)).filter(Boolean);
     Object.assign(state.orders, orders);
@@ -518,7 +629,7 @@
     await persist();
     renderArchive(); renderStats();
     const head = `已导入 ${Object.keys(orders).length} 个订单、${cases.length} 个售后单。`;
-    toast(bad ? head + `有 ${bad} 张存证照片与指纹不一致，已标记` : head + `${total} 张存证照片指纹核验通过`);
+    toast(bad ? head + `有 ${bad} 张存证照片或图库图片与指纹不一致，已标记` : head + `${total} 张存证照片和图库图片指纹核验通过`);
   }
   $('#btn-export').addEventListener('click', exportBackup);
   $('#btn-import').addEventListener('click', () => $('#backup-file').click());

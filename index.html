@@ -36,6 +36,7 @@
         <button class="btn ghost" id="btn-demo">载入演示案例</button>
         <span class="muted" id="llm-state"></span>
       </div>
+      <p class="note" id="try" style="margin:0 0 14px">想亲自试一试？载入演示案例后，<a href="#" id="dl-arch">下载演示用的发货存档照</a>，用豆包、即梦等任意 AI 修图工具给它"加一道裂纹"，再点"新建售后单"，关联一个有发货存档的演示订单（如 DD20261210-0093）并上传改好的图片。</p>
       <div class="scroll">
         <table class="stack" id="queue">
           <thead><tr><th>售后单</th><th>商品 / 订单</th><th>买家</th><th>类型与理由</th><th>申请时间</th><th>风险</th><th>处置建议</th></tr></thead>
@@ -71,13 +72,26 @@
           <label>发货时间<input id="o-shipped" type="datetime-local" required></label>
           <label>签收时间（可稍后补填）<input id="o-signed" type="datetime-local"></label>
         </div>
-        <label>发货照片（可多张，建议含商品全貌和细节）<input id="o-files" type="file" accept="image/*" multiple required></label>
+        <label>发货照片（可多张，建议含商品全貌和细节；暂时没有也可先登记，售后时会与商品图库比对）<input id="o-files" type="file" accept="image/*" multiple></label>
         <div class="row"><button class="btn primary" id="o-save">计算指纹并存证</button><span class="note">照片只保存在本机浏览器中，不上传任何服务器。</span></div>
+      </form>
+      <form id="form-lib" class="panel" style="display:grid;gap:14px;margin-bottom:26px">
+        <h2 style="font-size:20px">商品图库</h2>
+        <p class="note" style="margin:0">买家伪造"破损图"时，底图常常不是本单的发货照，而是店铺公开的商品主图、详情图，或发货前发给买家确认的实拍照。把这些图片加入图库，售后比对时会一并检索；同一商品其他订单的发货存档也会自动检索。填写商品名称则只用于同名商品，留空对全部商品生效。</p>
+        <div class="grid">
+          <label>商品名称（可留空）<input id="g-product" list="dl-products"></label>
+          <label>图片类型<select id="g-kind"></select></label>
+        </div>
+        <datalist id="dl-products"></datalist>
+        <label>图片（可多张）<input id="g-files" type="file" accept="image/*" multiple required></label>
+        <div class="row"><button class="btn primary" id="g-save">计算指纹并加入图库</button><span class="note">图片同样只保存在本机浏览器中。</span></div>
       </form>
       <div class="panel backup">
         <div><b>数据备份</b><p class="note" style="margin:4px 0 0">存证和售后记录只保存在本机浏览器。清理浏览器数据或更换电脑前，请先导出备份；导入时会逐张核验存证照片的数字指纹。</p></div>
         <div class="row"><button class="btn" id="btn-export" type="button">导出备份</button><button class="btn" id="btn-import" type="button">导入备份</button><input type="file" id="backup-file" accept=".json,application/json" hidden></div>
       </div>
+      <div id="lib-list"></div>
+      <h2 class="libhead" id="ord-head"></h2>
       <div class="archive" id="archive-list"></div>
     </div>
   </section>

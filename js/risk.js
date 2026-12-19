@@ -68,21 +68,22 @@
       const same = cmp.alignScore > 0.82 && cmp.median > 0.6;
       const notes = [cmp.crop.full ? '' : '买家图为存档图的局部裁剪', cmp.crop.flip ? '买家图经过水平镜像' : '', cmp.trimmed ? '已自动去除截图边框' : ''].filter(Boolean);
       const where = notes.length ? `（${notes.join('，')}）` : '';
+      const ref = cmp.refLabel || '商家发货存档照';
       if (same && cmp.changedBlocks > 0 && cmp.changedRatio < 0.4) {
         f.push({
           mod: '存档比对', level: 'high', w: 0.88,
-          title: `与商家发货存档照同源，且有 ${cmp.regions.length} 处局部改动`,
-          detail: `整体结构相似度 ${(cmp.alignScore * 100).toFixed(0)}%${where}，背景、摆放角度与存档一致，但约 ${(cmp.changedRatio * 100).toFixed(1)}% 的区域与存档不同（热力图红框）。真实的买家实拍不可能与商家发货照的取景完全重合，这是"拿商家图片让 AI 改出破损"的典型特征。`
+          title: `与${ref}同源，且有 ${cmp.regions.length} 处局部改动`,
+          detail: `整体结构相似度 ${(cmp.alignScore * 100).toFixed(0)}%${where}，背景、摆放角度与${ref}一致，但约 ${(cmp.changedRatio * 100).toFixed(1)}% 的区域不同（热力图红框）。真实的买家实拍不可能与商家图片的取景完全重合，这是"拿商家图片让 AI 改出破损"的典型特征。`
         });
       } else if (same) {
-        f.push({ mod: '存档比对', level: 'high', w: 0.8, title: '与商家发货存档照几乎完全一致', detail: `相似度 ${(cmp.alignScore * 100).toFixed(0)}%${where}，未见改动。买家提交的疑似就是商家自己的图片，无法证明到货状态。` });
+        f.push({ mod: '存档比对', level: 'high', w: 0.8, title: `与${ref}几乎完全一致`, detail: `相似度 ${(cmp.alignScore * 100).toFixed(0)}%${where}，未见改动。买家提交的疑似就是商家自己的图片，无法证明到货状态。` });
       } else if (cmp.alignScore > 0.6) {
-        f.push({ mod: '存档比对', level: 'mid', w: 0.3, title: '与存档照有一定相似', detail: `相似度 ${(cmp.alignScore * 100).toFixed(0)}%。同一商品、相近角度的照片也会相似，建议人工对照。` });
+        f.push({ mod: '存档比对', level: 'mid', w: 0.3, title: '与商家图片有一定相似', detail: `相似度 ${(cmp.alignScore * 100).toFixed(0)}%。同一商品、相近角度的照片也会相似，建议人工对照。` });
       } else {
-        f.push({ mod: '存档比对', level: 'ok', w: 0, title: '与存档照不同源', detail: `相似度 ${(cmp.alignScore * 100).toFixed(0)}%，取景、光线与商家发货照不同，符合买家独立拍摄的特征。` });
+        f.push({ mod: '存档比对', level: 'ok', w: 0, title: '与商家图片不同源', detail: `最高相似度 ${(cmp.alignScore * 100).toFixed(0)}%，取景、光线与商家的发货存档和商品图片都不同，符合买家独立拍摄的特征。注意：买家拍下实物后再用 AI 加破损的图片同样不同源，需结合其他证据判断。` });
       }
     } else if (ctx.hasArchive === false) {
-      f.push({ mod: '存档比对', level: 'low', w: 0, title: '该订单没有发货存证', detail: '建议今后发货时拍照存证，比对是最可靠的判断依据。' });
+      f.push({ mod: '存档比对', level: 'low', w: 0, title: '没有可比对的商家图片', detail: '该订单没有发货存证，商品图库中也没有该商品的图片。建议发货时拍照存证，并把商品主图、详情图加入图库。' });
     }
 
     // —— ELA（辅助证据，权重低） ——
@@ -149,10 +150,12 @@
     if (r.level === 'low') {
       return `亲，非常抱歉给您带来不好的体验！我们已经收到您的反馈，${c.type === '仅退款' ? '马上为您办理退款' : '马上为您安排退货退款，运费由我们承担'}。如果还有其他问题，随时联系我们～`;
     }
-    return `亲，非常抱歉商品让您不满意！为了尽快帮您处理、同时向快递公司追责，麻烦您补充：\n1. 一段从快递外包装到商品问题处的连续开箱视频（请不要剪辑）；\n2. 问题处的近景照片 2～3 张，最好带上快递面单一起入镜。\n收到后我们会第一时间为您处理，给您添麻烦了！`;
+    const code = c.challenge ? `\n2. 在问题处旁边放一张手写"补证码 ${c.challenge}"和今天日期的纸条，从正面和侧面各拍一张照片；` : '\n2. 问题处的近景照片 2～3 张，最好带上快递面单一起入镜；';
+    return `亲，非常抱歉商品让您不满意！为了尽快帮您处理、同时向快递公司追责，麻烦您补充：\n1. 一段从快递外包装到商品问题处的连续开箱视频（请不要剪辑）；${code}\n收到后我们会第一时间为您处理，给您添麻烦了！`;
   }
 
-  function appealTemplate(c, order, r, findings, archives) {
+  // evidence：本单发货存档及与买家图同源的商家图片 [{ label, name, savedAt, sha256 }]
+  function appealTemplate(c, order, r, findings, evidence) {
     const key = findings.filter((x) => x.level === 'high' || x.level === 'mid');
     const aigc = findings.some((x) => /AIGC/.test(x.title));
     const lines = [];
@@ -164,19 +167,19 @@
     lines.push(`发货时间：${fmt(local(order.shippedAt))}　签收时间：${fmt(local(order.signedAt))}　申请时间：${fmt(local(c.appliedAt))}`);
     lines.push('');
     lines.push('二、事实经过');
-    lines.push(`本店于 ${fmt(local(order.shippedAt))} 发货，发货前已对商品完好状态拍照存证。买家签收后以"${c.reason}"为由申请${c.type}，并提交图片 ${c.images.length} 张。经本店核查，买家提交的图片存在以下疑点，可能并非商品到货时的真实状态。`);
+    lines.push(`本店于 ${fmt(local(order.shippedAt))} 发货${order.archive && order.archive.length ? '，发货前已对商品完好状态拍照存证' : ''}。买家签收后以"${c.reason}"为由申请${c.type}，并提交图片 ${c.images.length} 张。经本店核查，买家提交的图片存在以下疑点，可能并非商品到货时的真实状态。`);
     lines.push('');
     lines.push('三、核查发现');
     key.forEach((x, i) => lines.push(`${i + 1}. 【${x.mod}】${x.title}。${x.detail}`));
     lines.push('');
     lines.push('四、证据清单');
-    archives.forEach((a, i) => lines.push(`${i + 1}. 发货存档照「${a.name}」，存证时间 ${a.savedAt}，SHA-256：${a.sha256}`));
-    lines.push(`${archives.length + 1}. 买家提交图片与发货存档照的比对热力图、误差水平分析图（见附件鉴定报告）`);
-    lines.push(`${archives.length + 2}. 物流轨迹及签收记录`);
+    evidence.forEach((a, i) => lines.push(`${i + 1}. ${a.label}「${a.name}」，存证时间 ${a.savedAt}，SHA-256：${a.sha256}`));
+    lines.push(`${evidence.length + 1}. 买家提交图片与上述商家图片的比对热力图、误差水平分析图（见附件鉴定报告）`);
+    lines.push(`${evidence.length + 2}. 物流轨迹及签收记录`);
     lines.push('');
     lines.push('五、申诉请求');
     lines.push('1. 请平台暂缓执行该笔退款，转人工复核；');
-    lines.push('2. 请平台要求买家提供未经剪辑的连续开箱视频及带快递面单的实物照片；');
+    lines.push(c.challenge ? `2. 请平台要求买家提供未经剪辑的连续开箱视频，以及放有手写"补证码 ${c.challenge}"和当天日期纸条的多角度实物照片；` : '2. 请平台要求买家提供未经剪辑的连续开箱视频及带快递面单的实物照片；');
     lines.push('3. 如核实买家提交的是伪造图片，请驳回其售后申请，并按平台规则处理。');
     lines.push('');
     lines.push('六、依据');
